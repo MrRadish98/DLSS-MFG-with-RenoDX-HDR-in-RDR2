@@ -1,0 +1,41 @@
+# Temporary: maps addresses from a user's stall report to functions in a given build's PDB.
+name: symbolize
+
+on:
+  pull_request:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  symbolize:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dlssg-rdr2
+          run-id: 47370839972
+          github-token: ${{ github.token }}
+          path: art
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Symbolize
+        shell: pwsh
+        run: |
+          Get-ChildItem art
+          $bin = "art\dlssg-rdr2.addon64"
+          dumpbin /headers $bin | Select-String "image base|PDB|Format:"
+          New-Item -ItemType Directory -Force build\Release | Out-Null
+          Copy-Item art\dlssg-rdr2.pdb build\Release\dlssg-rdr2.pdb
+          $base = 0x180000000
+          foreach ($rva in @(0x16ee9, 0x1c22a)) {
+            $va = $base + $rva
+            $lo = "{0:X}" -f ($va - 0x60)
+            $hi = "{0:X}" -f ($va + 0x10)
+            Write-Host "===== RVA $('{0:X}' -f $rva) (VA $('{0:X}' -f $va)) ====="
+            dumpbin /disasm /range:0x$lo,0x$hi $bin
+          }
+          Write-Host "===== nearest functions ====="
+          & "C:\Program Files\LLVM\bin\llvm-symbolizer.exe" --obj=$bin --relative-address 0x16ee9 0x1c22a 2>&1
