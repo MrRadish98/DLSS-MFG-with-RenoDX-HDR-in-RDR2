@@ -36,5 +36,14 @@ jobs:
             Write-Host "===== RVA $('{0:X}' -f $rva) (VA $('{0:X}' -f $va)) $range ====="
             dumpbin /disasm:nobytes $range $bin
           }
-          Write-Host "===== nearest functions ====="
-          & "C:\Program Files\LLVM\bin\llvm-symbolizer.exe" --obj=$bin --relative-address 0x16ee9 0x1c22a 2>&1
+          Write-Host "===== references to .data 0x180052300-0x18005243F ====="
+          dumpbin /disasm:nobytes $bin > dis.txt
+          $lines = Get-Content dis.txt
+          $label = ""
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            $l = $lines[$i]
+            if ($l -match '^\S.*:\s*$') { $label = $l }
+            if ($l -match '1800523[0-9A-F][0-9A-F]h' -or $l -match '1800524[0-3][0-9A-F]h') { Write-Host "$label | $l" }
+          }
+          Write-Host "===== sections ====="
+          dumpbin /headers $bin | Select-String "virtual address|virtual size|SECTION HEADER|name"
