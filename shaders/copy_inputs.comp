@@ -1,0 +1,36 @@
+// Copies the DLSS Super Resolution inputs (depth + motion vectors) that RDR2 hands to NGX
+// into images owned by the addon, so Streamline can read them at present time with a
+// known layout, format and usage, no matter what the game does with its own images afterwards.
+//
+// Rebuild the SPIR-V header with scripts/compile_shaders.sh (or .ps1) after editing this file.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src_depth;
+layout(set = 0, binding = 1) uniform sampler2D src_mvec;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D dst_depth;
+layout(set = 0, binding = 3, rg16f) uniform writeonly image2D dst_mvec;
+
+layout(push_constant) uniform PushConstants
+{
+    ivec4 depth_rect; // xy = source offset, zw = size
+    ivec4 mvec_rect;  // xy = source offset, zw = size
+} pc;
+
+void main()
+{
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (p.x < pc.depth_rect.z && p.y < pc.depth_rect.w)
+    {
+        const float d = texelFetch(src_depth, p + pc.depth_rect.xy, 0).r;
+        imageStore(dst_depth, p, vec4(d, 0.0, 0.0, 0.0));
+    }
+
+    if (p.x < pc.mvec_rect.z && p.y < pc.mvec_rect.w)
+    {
+        const vec2 mv = texelFetch(src_mvec, p + pc.mvec_rect.xy, 0).rg;
+        imageStore(dst_mvec, p, vec4(mv, 0.0, 0.0));
+    }
+}
