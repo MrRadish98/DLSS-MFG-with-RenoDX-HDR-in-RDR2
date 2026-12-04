@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "settings.hpp"
+#include "version.hpp"
 #include "log.hpp"
 
 #include <reshade.hpp>
@@ -136,7 +137,7 @@ namespace dlssg
 		if (!(s.camera_far.load() > s.camera_near.load()))
 			s.camera_far = s.camera_near.load() * 1000.0f;
 
-		LOG_INFO("Settings loaded: enabled=%d fg=%d multiplier=%d reflex=%d input_mode=%d streamline_dir='%s'",
+		LOG_INFO("Version " DLSSG_RDR2_VERSION ". Settings loaded: enabled=%d fg=%d multiplier=%d reflex=%d input_mode=%d streamline_dir='%s'",
 			s.enabled ? 1 : 0, s.frame_generation.load() ? 1 : 0, s.multiplier.load(), s.reflex_mode.load(),
 			s.input_mode.load(), narrow(s.streamline_dir).c_str());
 	}

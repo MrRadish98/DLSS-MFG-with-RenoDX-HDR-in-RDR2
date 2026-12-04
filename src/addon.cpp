@@ -52,6 +52,26 @@ namespace
 		return false;
 	}
 
+	// The swap chain ReShade sees is the real one (after RenoDX changed its format). With Streamline in
+	// between, the game draws into Streamline's copies, which keep the format the game asked for.
+	void on_init_swapchain(reshade::api::swapchain *swapchain, bool resize)
+	{
+		if (swapchain == nullptr || swapchain->get_device() == nullptr || swapchain->get_device()->get_api() != reshade::api::device_api::vulkan)
+			return;
+		const reshade::api::resource_desc desc = swapchain->get_device()->get_resource_desc(swapchain->get_back_buffer(0));
+		const char *name = "other";
+		switch (desc.texture.format)
+		{
+		case reshade::api::format::b8g8r8a8_unorm: case reshade::api::format::b8g8r8a8_typeless: case reshade::api::format::b8g8r8a8_unorm_srgb: name = "8-bit SDR"; break;
+		case reshade::api::format::r8g8b8a8_unorm: case reshade::api::format::r8g8b8a8_typeless: case reshade::api::format::r8g8b8a8_unorm_srgb: name = "8-bit SDR"; break;
+		case reshade::api::format::r10g10b10a2_unorm: case reshade::api::format::r10g10b10a2_typeless: case reshade::api::format::b10g10r10a2_unorm: name = "10-bit (HDR10)"; break;
+		case reshade::api::format::r16g16b16a16_float: case reshade::api::format::r16g16b16a16_typeless: name = "16-bit float (scRGB)"; break;
+		default: break;
+		}
+		LOG_INFO("Real swap chain%s: %ux%u, ReShade format %u (%s), %u buffers.", resize ? " (resized)" : "",
+			desc.texture.width, desc.texture.height, static_cast<unsigned int>(desc.texture.format), name, swapchain->get_back_buffer_count());
+	}
+
 	void on_reshade_present(reshade::api::effect_runtime *runtime)
 	{
 		settings &cfg = get_settings();
@@ -133,6 +153,12 @@ namespace
 			status_line("DLSS inputs", false, "%s", "none this frame");
 			ImGui::TextWrapped("Set the game's upscaling to DLSS (any quality mode). Menus and loading screens never have DLSS, so nothing is generated there.");
 		}
+		if (st.gameplay)
+			status_line("Gameplay", true, "%s", "detected, frame generation allowed");
+		else if (!st.window_focused)
+			status_line("Gameplay", false, "%s", "paused: game window is not in front");
+		else
+			status_line("Gameplay", false, "waiting for DLSS frames (%u of 60)", st.dlss_streak);
 		if (st.dlssg_state_valid)
 		{
 			status_line("DLSS-G", st.dlssg_status == 0, "%s, %u frame(s) per present, up to %u generated", sl_bridge::dlssg_status_to_string(st.dlssg_status),
@@ -301,6 +327,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		load_settings();
 		reshade::register_event<reshade::addon_event::create_device>(on_create_device);
 		reshade::register_event<reshade::addon_event::reshade_present>(on_reshade_present);
+		reshade::register_event<reshade::addon_event::init_swapchain>(on_init_swapchain);
 		reshade::register_overlay(nullptr, draw_settings);
 		break;
 	case DLL_PROCESS_DETACH:
@@ -309,6 +336,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 		if (reserved == nullptr)
 			vk::uninstall();
 		reshade::unregister_overlay(nullptr, draw_settings);
+		reshade::unregister_event<reshade::addon_event::init_swapchain>(on_init_swapchain);
 		reshade::unregister_event<reshade::addon_event::reshade_present>(on_reshade_present);
 		reshade::unregister_event<reshade::addon_event::create_device>(on_create_device);
 		reshade::unregister_addon(module);

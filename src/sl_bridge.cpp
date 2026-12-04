@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <string_view>
 #include <type_traits>
@@ -132,6 +133,14 @@ namespace dlssg::sl_bridge
 			uint64_t frames_without_dlss = 0;
 			uint64_t extra_evaluates = 0;
 			bool last_frame_had_dlss = false;
+			// Frame generation only runs in gameplay: after the game's DLSS ran for k_warmup_frames presents
+			// in a row with the window in front. Loading screens, menus and window changes switch it off.
+			uint32_t dlss_streak = 0;
+			uint32_t no_dlss_streak = 0;
+			bool gameplay = false;
+			bool window_focused = true;
+			HWND swapchain_hwnd = nullptr;
+			bool first_dlss_logged = false;
 			uint32_t mvec_width = 0;
 			uint32_t mvec_height = 0;
 			bool depth_inverted = false;
@@ -147,6 +156,8 @@ namespace dlssg::sl_bridge
 		}
 
 		const sl::ViewportHandle k_viewport { 0 };
+		constexpr uint32_t k_warmup_frames = 60;   // presents with DLSS before frame generation starts
+		constexpr uint32_t k_off_after_frames = 3; // presents without DLSS before it stops
 
 		void fail(load_state state, const std::string &message)
 		{
@@ -759,66 +770,121 @@ namespace dlssg::sl_bridge
 		edit->info.ppEnabledExtensionNames = edit->extensions.data();
 
 		// --- Queues (mirrors what sl.interposer does when it creates the device itself) ---
-		edit->graphics_family = 0;
-		edit->compute_family = 0;
+		// Streamline needs queues of its own. A family may appear only once in pQueueCreateInfos
+		// (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802), so extra queues are appended to the game's
+		// entry for that family. Streamline never shares a queue with the game: queues are not thread safe.
+		constexpr uint32_t k_none = std::numeric_limits<uint32_t>::max();
+		edit->graphics_family = k_none;
+		uint32_t compute_only_family = k_none;
 		for (uint32_t i = 0; i < family_count; ++i)
 		{
 			if (edit->native_optical_flow && i == edit->optical_flow_family)
 				continue;
 			if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0)
-				edit->graphics_family = i;
+			{
+				if (edit->graphics_family == k_none)
+					edit->graphics_family = i;
+			}
 			else if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0)
-				edit->compute_family = i;
+			{
+				if (compute_only_family == k_none)
+					compute_only_family = i;
+			}
+		}
+		if (edit->graphics_family == k_none)
+		{
+			LOG_ERROR("No graphics queue family found. DLSS Frame Generation stays off.");
+			return nullptr;
 		}
 
-		edit->graphics_index = 0;
-		edit->compute_index = 0;
+		// Queues the game itself creates in each family (first unprotected entry, the one we extend)
+		std::vector<uint32_t> used(family_count, 0);
+		std::vector<bool> has_entry(family_count, false);
+		for (uint32_t i = 0; i < create_info->queueCreateInfoCount; ++i)
+		{
+			const VkDeviceQueueCreateInfo &queue = create_info->pQueueCreateInfos[i];
+			if (queue.queueFamilyIndex >= family_count || (queue.flags & VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT) != 0 || has_entry[queue.queueFamilyIndex])
+				continue;
+			has_entry[queue.queueFamilyIndex] = true;
+			used[queue.queueFamilyIndex] = queue.queueCount;
+		}
+
+		const uint32_t gf = edit->graphics_family;
+		uint32_t extra_on_graphics = extra_graphics;
+		uint32_t extra_on_compute = 0;
+		edit->compute_family = compute_only_family != k_none ? compute_only_family : gf;
+		if (extra_compute > 0)
+		{
+			if (compute_only_family != k_none && families[compute_only_family].queueCount >= used[compute_only_family] + extra_compute)
+			{
+				extra_on_compute = extra_compute;
+			}
+			else
+			{
+				if (compute_only_family != k_none)
+					LOG_INFO("The game uses all %u queues of compute family %u; Streamline gets a graphics-family queue for compute instead.",
+						families[compute_only_family].queueCount, compute_only_family);
+				edit->compute_family = gf;
+				extra_on_graphics += extra_compute;
+			}
+		}
+		if (families[gf].queueCount < used[gf] + extra_on_graphics)
+		{
+			LOG_ERROR("Not enough graphics queues for Streamline (family %u has %u, game uses %u, Streamline needs %u). DLSS Frame Generation stays off.",
+				gf, families[gf].queueCount, used[gf], extra_on_graphics);
+			return nullptr;
+		}
+
+		edit->graphics_index = extra_graphics > 0 ? used[gf] : 0;
+		if (extra_compute == 0)
+			edit->compute_index = 0;
+		else if (edit->compute_family == gf)
+			edit->compute_index = used[gf] + extra_graphics;
+		else
+			edit->compute_index = used[edit->compute_family];
+
+		const auto extend = [&](VkDeviceQueueCreateInfo &queue, uint32_t extra) {
+			auto prios = std::make_unique<std::vector<float>>(queue.pQueuePriorities, queue.pQueuePriorities + queue.queueCount);
+			prios->resize(queue.queueCount + extra, 0.0f);
+			queue.queueCount += extra;
+			queue.pQueuePriorities = prios->data();
+			edit->priorities.push_back(std::move(prios));
+		};
+		bool graphics_done = extra_on_graphics == 0;
+		bool compute_done = extra_on_compute == 0;
 		for (uint32_t i = 0; i < create_info->queueCreateInfoCount; ++i)
 		{
 			VkDeviceQueueCreateInfo queue = create_info->pQueueCreateInfos[i];
-			const uint32_t family = queue.queueFamilyIndex;
-
-			const auto add_queues = [&](uint32_t &extra, uint32_t &index, uint32_t &flags, const char *kind) {
-				if (extra == 0)
-					return;
-				if (families[family].queueCount < queue.queueCount + extra)
-				{
-					LOG_WARN("Not enough %s queues for Streamline (family %u has %u, game uses %u).", kind, family, families[family].queueCount, queue.queueCount);
-					return;
-				}
-				auto prios = std::make_unique<std::vector<float>>(queue.pQueuePriorities, queue.pQueuePriorities + queue.queueCount);
-				prios->resize(queue.queueCount + extra, 0.0f);
-				index = queue.queueCount;
-				flags = queue.flags;
-				queue.queueCount += extra;
-				queue.pQueuePriorities = prios->data();
-				edit->priorities.push_back(std::move(prios));
-				extra = 0;
-			};
-
-			if (family == edit->compute_family)
-				add_queues(extra_compute, edit->compute_index, edit->compute_flags, "compute");
-			if (family == edit->graphics_family)
-				add_queues(extra_graphics, edit->graphics_index, edit->graphics_flags, "graphics");
-
+			const bool unprotected = (queue.flags & VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT) == 0;
+			if (!graphics_done && unprotected && queue.queueFamilyIndex == gf)
+			{
+				extend(queue, extra_on_graphics);
+				edit->graphics_flags = queue.flags;
+				if (edit->compute_family == gf)
+					edit->compute_flags = queue.flags;
+				graphics_done = true;
+			}
+			else if (!compute_done && unprotected && queue.queueFamilyIndex == edit->compute_family)
+			{
+				extend(queue, extra_on_compute);
+				edit->compute_flags = queue.flags;
+				compute_done = true;
+			}
 			edit->queues.push_back(queue);
 		}
-
-		if (extra_compute > 0 && families[edit->compute_family].queueCount >= extra_compute)
-		{
-			// The game does not use the compute-only family, add it for Streamline
-			auto prios = std::make_unique<std::vector<float>>(extra_compute, 0.0f);
+		const auto add_family = [&](uint32_t family, uint32_t count) {
+			auto prios = std::make_unique<std::vector<float>>(count, 0.0f);
 			VkDeviceQueueCreateInfo queue { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
-			queue.queueFamilyIndex = edit->compute_family;
-			queue.queueCount = extra_compute;
+			queue.queueFamilyIndex = family;
+			queue.queueCount = count;
 			queue.pQueuePriorities = prios->data();
 			edit->priorities.push_back(std::move(prios));
 			edit->queues.push_back(queue);
-			edit->compute_index = 0;
-			extra_compute = 0;
-		}
-		if (extra_graphics > 0)
-			LOG_WARN("Could not add %u graphics queue(s) for Streamline; frame generation may not work.", extra_graphics);
+		};
+		if (!graphics_done)
+			add_family(gf, extra_on_graphics); // the game does not use this family (indices computed with used[gf] == 0)
+		if (!compute_done)
+			add_family(edit->compute_family, extra_on_compute);
 
 		if (edit->native_optical_flow)
 		{
@@ -1026,7 +1092,7 @@ namespace dlssg::sl_bridge
 				return;
 
 			const settings &cfg = get_settings();
-			const bool on = cfg.frame_generation.load() && s.swapchain_active && !s.force_mode_off;
+			const bool on = cfg.frame_generation.load() && s.swapchain_active && !s.force_mode_off && s.gameplay;
 			const sl::DLSSGMode mode = on ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
 
 			// Ask once how many frames this GPU can generate (1 on RTX 40, more on RTX 50)
@@ -1092,6 +1158,43 @@ namespace dlssg::sl_bridge
 			s.applied_parallelism = parallelism;
 		}
 
+		// Decides once per present whether the game is in gameplay (see bridge_state::gameplay)
+		void update_gameplay(bridge_state &s)
+		{
+			if (s.frame.tagged)
+			{
+				s.dlss_streak++;
+				s.no_dlss_streak = 0;
+			}
+			else
+			{
+				s.no_dlss_streak++;
+				s.dlss_streak = 0;
+			}
+
+			// NVIDIA: turn DLSS-G off before any window change (alt-tab, minimize, mode switch)
+			const bool focused = s.swapchain_hwnd == nullptr ||
+				(GetForegroundWindow() == s.swapchain_hwnd && !IsIconic(s.swapchain_hwnd));
+			if (focused != s.window_focused)
+			{
+				s.window_focused = focused;
+				LOG_INFO("Game window %s.", focused ? "is in front again" : "lost focus; frame generation pauses");
+			}
+			if (!focused)
+				s.dlss_streak = 0;
+
+			if (!s.gameplay && focused && s.dlss_streak >= k_warmup_frames)
+			{
+				s.gameplay = true;
+				LOG_INFO("DLSS has run for %u frames: gameplay detected, frame generation may start.", k_warmup_frames);
+			}
+			else if (s.gameplay && (!focused || s.no_dlss_streak >= k_off_after_frames))
+			{
+				s.gameplay = false;
+				LOG_INFO("%s: frame generation pauses.", focused ? "No DLSS for a few frames (loading screen or menu)" : "Window not in front");
+			}
+		}
+
 		// DLSS-G must be off while the window or swap chain changes
 		void dlssg_off_for_swapchain_change(bridge_state &s)
 		{
@@ -1113,6 +1216,7 @@ namespace dlssg::sl_bridge
 			dlssg_off_for_swapchain_change(s);
 		}
 
+		LOG_INFO("Creating swap chain %ux%u through Streamline...", create_info->imageExtent.width, create_info->imageExtent.height);
 		const VkResult result = g_api.CreateSwapchainKHR(device, create_info, allocator, swapchain);
 
 		const std::lock_guard<std::recursive_mutex> lock(s.mutex);
@@ -1125,6 +1229,12 @@ namespace dlssg::sl_bridge
 			s.swapchain_height = create_info->imageExtent.height;
 			s.swapchain_format = create_info->imageFormat;
 			s.swapchain_color_space = create_info->imageColorSpace;
+			s.swapchain_hwnd = nullptr;
+			for (const vk::surface_record &surface : vk::game_surfaces())
+				if (surface.surface == create_info->surface)
+					s.swapchain_hwnd = surface.hwnd;
+			s.gameplay = false; // new swap chain: warm up again
+			s.dlss_streak = 0;
 			s.applied_reflex_mode = -1; // Reflex is set up per swap chain on Vulkan
 			LOG_INFO("Swap chain %ux%u (format %d, color space %d) created through Streamline.",
 				s.swapchain_width, s.swapchain_height, static_cast<int>(s.swapchain_format), static_cast<int>(s.swapchain_color_space));
@@ -1145,9 +1255,13 @@ namespace dlssg::sl_bridge
 			const std::lock_guard<std::recursive_mutex> lock(s.mutex);
 			dlssg_off_for_swapchain_change(s);
 		}
+		LOG_INFO("Destroying swap chain %p through Streamline...", reinterpret_cast<void *>(swapchain));
 		g_api.DestroySwapchainKHR(device, swapchain, allocator);
+		LOG_INFO("Swap chain destroyed.");
 		const std::lock_guard<std::recursive_mutex> lock(s.mutex);
 		s.force_mode_off = false;
+		s.gameplay = false;
+		s.dlss_streak = 0;
 		// Games often destroy the old swap chain after creating its replacement (oldSwapchain)
 		s.swapchains.erase(std::remove(s.swapchains.begin(), s.swapchains.end(), swapchain), s.swapchains.end());
 		s.swapchain_active = !s.swapchains.empty();
@@ -1410,6 +1524,11 @@ namespace dlssg::sl_bridge
 
 		s.frame.tagged = true;
 		s.dlss_frames++;
+		if (!s.first_dlss_logged)
+		{
+			s.first_dlss_logged = true;
+			LOG_INFO("First DLSS frame from the game: render %ux%u, motion vectors %ux%u.", s.last_render_width, s.last_render_height, in.mvec_rect.width, in.mvec_rect.height);
+		}
 		s.mvec_width = in.mvec_rect.width;
 		s.mvec_height = in.mvec_rect.height;
 		s.depth_inverted = depth_inverted;
@@ -1470,6 +1589,7 @@ namespace dlssg::sl_bridge
 					s.frames_without_dlss++;
 				}
 				s.last_frame_had_dlss = s.frame.tagged;
+				update_gameplay(s);
 
 				apply_reflex_options(s);
 				apply_dlssg_options(s);
@@ -1529,6 +1649,9 @@ namespace dlssg::sl_bridge
 		st.frames_without_dlss = s.frames_without_dlss;
 		st.extra_evaluates = s.extra_evaluates;
 		st.last_frame_had_dlss = s.last_frame_had_dlss;
+		st.gameplay = s.gameplay;
+		st.window_focused = s.window_focused;
+		st.dlss_streak = s.dlss_streak;
 		st.render_width = s.last_render_width;
 		st.render_height = s.last_render_height;
 		st.mvec_width = s.mvec_width;

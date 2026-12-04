@@ -134,6 +134,9 @@ namespace dlssg::sl_bridge
 		uint64_t frames_without_dlss = 0;
 		uint64_t extra_evaluates = 0;
 		bool last_frame_had_dlss = false;
+		bool gameplay = false;       // frame generation allowed (DLSS ran long enough, window in front)
+		bool window_focused = true;
+		uint32_t dlss_streak = 0;
 		uint32_t render_width = 0;
 		uint32_t render_height = 0;
 		uint32_t mvec_width = 0;
