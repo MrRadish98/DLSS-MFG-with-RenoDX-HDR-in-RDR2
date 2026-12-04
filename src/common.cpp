@@ -12,6 +12,13 @@
 
 namespace dlssg
 {
+	void report_lock_timeout(const char *name)
+	{
+		static std::atomic<int> s_reported { 0 };
+		if (s_reported.fetch_add(1) < 10)
+			LOG_ERROR("Lock '%s' was not released for 2 seconds; continuing without it. Please send ReShade.log.", name);
+	}
+
 	HMODULE g_addon_module = nullptr;
 
 	HMODULE module_from_address(const void *address)

@@ -36,6 +36,56 @@
 
 namespace dlssg
 {
+	// Lock for the short bookkeeping sections inside the Vulkan hooks (device map, surface list, stats).
+	// It spins and yields instead of using a kernel-backed lock, and gives up after a timeout, logging
+	// the lock's name, instead of hanging the game forever.
+	void report_lock_timeout(const char *name);
+
+	class spin_lock
+	{
+	public:
+		bool lock(const char *name) noexcept
+		{
+			ULONGLONG start = 0;
+			for (uint32_t spins = 0;; ++spins)
+			{
+				if (!_locked.load(std::memory_order_relaxed) && !_locked.exchange(true, std::memory_order_acquire))
+					return true;
+				if (spins < 256)
+				{
+					YieldProcessor();
+					continue;
+				}
+				const ULONGLONG now = GetTickCount64();
+				if (start == 0)
+					start = now;
+				else if (now - start > 2000)
+				{
+					report_lock_timeout(name);
+					return false;
+				}
+				SwitchToThread();
+			}
+		}
+		void unlock() noexcept { _locked.store(false, std::memory_order_release); }
+
+	private:
+		std::atomic<bool> _locked { false };
+	};
+
+	class spin_guard
+	{
+	public:
+		spin_guard(spin_lock &lock, const char *name) noexcept : _lock(lock), _owned(lock.lock(name)) {}
+		~spin_guard() { if (_owned) _lock.unlock(); }
+		spin_guard(const spin_guard &) = delete;
+		spin_guard &operator=(const spin_guard &) = delete;
+
+	private:
+		spin_lock &_lock;
+		bool _owned;
+	};
+
 	// Vulkan dispatchable handles (VkInstance, VkPhysicalDevice, VkDevice, VkQueue, VkCommandBuffer)
 	// start with a pointer to the loader dispatch table, which is shared by all handles of one device.
 	template <typename T>

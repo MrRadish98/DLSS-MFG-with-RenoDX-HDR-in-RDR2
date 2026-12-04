@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
-#include <shared_mutex>
 #include <unordered_map>
 
 namespace dlssg::vk
@@ -17,10 +16,10 @@ namespace dlssg::vk
 	static loader_functions s_loader;
 	static bool s_installed = false;
 
-	static std::shared_mutex s_device_mutex;
+	static spin_lock s_device_mutex;
 	static std::unordered_map<void *, std::unique_ptr<device_data>> s_devices;
 
-	static std::mutex s_misc_mutex; // physical device -> instance map, surfaces, stats
+	static spin_lock s_misc_mutex; // physical device -> instance map, surfaces, stats
 	static std::unordered_map<VkPhysicalDevice, VkInstance> s_physical_device_instances;
 	static std::vector<surface_record> s_surfaces;
 	static stats s_stats;
@@ -94,14 +93,14 @@ namespace dlssg::vk
 	{
 		if (key == nullptr)
 			return nullptr;
-		const std::shared_lock<std::shared_mutex> lock(s_device_mutex);
+		const spin_guard lock(s_device_mutex, "devices");
 		const auto it = s_devices.find(key);
 		return it != s_devices.end() ? it->second.get() : nullptr;
 	}
 
 	std::vector<surface_record> game_surfaces()
 	{
-		const std::lock_guard<std::mutex> lock(s_misc_mutex);
+		const spin_guard lock(s_misc_mutex, "surfaces");
 		return s_surfaces;
 	}
 
@@ -112,7 +111,7 @@ namespace dlssg::vk
 
 	stats get_stats()
 	{
-		const std::lock_guard<std::mutex> lock(s_misc_mutex);
+		const spin_guard lock(s_misc_mutex, "surfaces");
 		return s_stats;
 	}
 
@@ -128,7 +127,7 @@ namespace dlssg::vk
 
 	static VkInstance instance_of(VkPhysicalDevice physical_device)
 	{
-		const std::lock_guard<std::mutex> lock(s_misc_mutex);
+		const spin_guard lock(s_misc_mutex, "surfaces");
 		if (const auto it = s_physical_device_instances.find(physical_device); it != s_physical_device_instances.end())
 			return it->second;
 		// Fall back to the instance the game created its window surface with
@@ -142,7 +141,7 @@ namespace dlssg::vk
 		const VkResult result = s_loader.EnumeratePhysicalDevices(instance, count, physical_devices);
 		if ((result == VK_SUCCESS || result == VK_INCOMPLETE) && physical_devices != nullptr && count != nullptr)
 		{
-			const std::lock_guard<std::mutex> lock(s_misc_mutex);
+			const spin_guard lock(s_misc_mutex, "surfaces");
 			for (uint32_t i = 0; i < *count; ++i)
 				s_physical_device_instances[physical_devices[i]] = instance;
 		}
@@ -159,16 +158,21 @@ namespace dlssg::vk
 		}
 
 		const bool game = is_game_caller(DLSSG_RETURN_ADDRESS());
+		const bool proxied = game && sl_bridge::surface_proxies_ready();
+		if (game)
+			LOG_INFO("Game creates a window surface (window %p)%s...", reinterpret_cast<void *>(create_info->hwnd), proxied ? " through Streamline" : "");
 
 		VkResult result;
-		if (game && sl_bridge::surface_proxies_ready())
+		if (proxied)
 			result = sl_bridge::create_win32_surface(instance, create_info, allocator, surface); // Streamline records the window
 		else
 			result = s_loader.CreateWin32SurfaceKHR(instance, create_info, allocator, surface);
+		if (game)
+			LOG_INFO("Window surface created: %p (result %d).", result == VK_SUCCESS ? reinterpret_cast<void *>(*surface) : nullptr, static_cast<int>(result));
 
 		if (game && result == VK_SUCCESS)
 		{
-			const std::lock_guard<std::mutex> lock(s_misc_mutex);
+			const spin_guard lock(s_misc_mutex, "surfaces");
 			s_surfaces.push_back({ instance, *surface, create_info->hinstance, create_info->hwnd });
 		}
 		return result;
@@ -178,8 +182,10 @@ namespace dlssg::vk
 	{
 		const bool game = is_game_caller(DLSSG_RETURN_ADDRESS());
 		if (game)
+			LOG_INFO("Game destroys window surface %p...", reinterpret_cast<void *>(surface));
+		if (game)
 		{
-			const std::lock_guard<std::mutex> lock(s_misc_mutex);
+			const spin_guard lock(s_misc_mutex, "surfaces");
 			s_surfaces.erase(std::remove_if(s_surfaces.begin(), s_surfaces.end(),
 				[surface](const surface_record &r) { return r.surface == surface; }), s_surfaces.end());
 		}
@@ -188,6 +194,8 @@ namespace dlssg::vk
 			sl_bridge::destroy_surface(instance, surface, allocator);
 		else
 			s_loader.DestroySurfaceKHR(instance, surface, allocator);
+		if (game)
+			LOG_INFO("Window surface destroyed.");
 	}
 
 	static bool is_nvidia(VkPhysicalDevice physical_device)
@@ -219,7 +227,7 @@ namespace dlssg::vk
 
 		bool already_attached = false;
 		{
-			const std::shared_lock<std::shared_mutex> lock(s_device_mutex);
+			const spin_guard lock(s_device_mutex, "devices");
 			for (const auto &entry : s_devices)
 				already_attached |= entry.second->streamline;
 		}
@@ -234,7 +242,7 @@ namespace dlssg::vk
 			else if (sl_bridge::ensure_initialized())
 				edit = sl_bridge::edit_device(physical_device, create_info);
 
-			const std::lock_guard<std::mutex> lock(s_misc_mutex);
+			const spin_guard lock(s_misc_mutex, "surfaces");
 			s_stats.device_seen = true;
 			s_stats.device_is_nvidia = nvidia;
 			s_stats.device_edited = edit != nullptr;
@@ -250,7 +258,7 @@ namespace dlssg::vk
 			edit.reset();
 			sl_bridge::on_device_attach_failed();
 			{
-				const std::lock_guard<std::mutex> lock(s_misc_mutex);
+				const spin_guard lock(s_misc_mutex, "surfaces");
 				s_stats.device_edited = false;
 			}
 			result = s_loader.CreateDevice(physical_device, create_info, allocator, device);
@@ -270,7 +278,7 @@ namespace dlssg::vk
 		fill_device_functions(*data);
 		device_data *const data_ptr = data.get();
 		{
-			const std::unique_lock<std::shared_mutex> lock(s_device_mutex);
+			const spin_guard lock(s_device_mutex, "devices");
 			s_devices[dispatch_key(*device)] = std::move(data);
 		}
 
@@ -299,7 +307,7 @@ namespace dlssg::vk
 		PFN_vkDestroyDevice next = s_loader.DestroyDevice;
 		std::unique_ptr<device_data> data;
 		{
-			const std::unique_lock<std::shared_mutex> lock(s_device_mutex);
+			const spin_guard lock(s_device_mutex, "devices");
 			if (const auto it = s_devices.find(dispatch_key(device)); it != s_devices.end())
 			{
 				data = std::move(it->second);
@@ -378,7 +386,7 @@ namespace dlssg::vk
 		const bool game = is_game_caller(DLSSG_RETURN_ADDRESS());
 		if (game)
 		{
-			const std::lock_guard<std::mutex> lock(s_misc_mutex);
+			const spin_guard lock(s_misc_mutex, "surfaces");
 			s_stats.game_presents++;
 			if (data != nullptr && data->streamline)
 				s_stats.routed_presents++;
@@ -398,7 +406,16 @@ namespace dlssg::vk
 	{
 		device_data *const data = find_device_for(device);
 		if (route(data, DLSSG_RETURN_ADDRESS()))
-			return sl_bridge::device_wait_idle(device);
+		{
+			static std::atomic<int> s_logged { 0 };
+			const bool log = s_logged.fetch_add(1) < 20;
+			if (log)
+				LOG_INFO("Game waits for the GPU (vkDeviceWaitIdle through Streamline)...");
+			const VkResult result = sl_bridge::device_wait_idle(device);
+			if (log)
+				LOG_INFO("GPU idle (result %d).", static_cast<int>(result));
+			return result;
+		}
 		const auto next = data != nullptr && data->next.DeviceWaitIdle != nullptr ? data->next.DeviceWaitIdle : s_loader.DeviceWaitIdle;
 		return next(device);
 	}
@@ -549,11 +566,11 @@ namespace dlssg::vk
 		s_loader = {};
 		s_installed = false;
 		{
-			const std::unique_lock<std::shared_mutex> lock(s_device_mutex);
+			const spin_guard lock(s_device_mutex, "devices");
 			s_devices.clear();
 		}
 		{
-			const std::lock_guard<std::mutex> lock(s_misc_mutex);
+			const spin_guard lock(s_misc_mutex, "surfaces");
 			s_physical_device_instances.clear();
 			s_surfaces.clear();
 		}
