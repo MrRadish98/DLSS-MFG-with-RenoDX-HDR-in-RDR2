@@ -30,8 +30,11 @@ DLSS-G takes its depth buffer and motion vectors from the game's own DLSS upscal
    ```
    To do it by hand instead, copy these files from the Streamline SDK zip (`bin\x64\`, **not** the `development` folder) into `<game>\dlssg-rdr2\`:
    `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlssg.dll`.
-4. Optional: install `renodx-rdr2vk.addon64` the usual way (next to `RDR2.exe`). Its own rules still apply: Vulkan, exclusive fullscreen and HDR on in the game.
-5. Start the game. Open the ReShade menu (Home), go to **Add-ons** and expand **DLSS-G for RDR2**. The status block shows each stage.
+4. Optional: install `renodx-rdr2vk.addon64` the usual way (next to `RDR2.exe`) and follow the instructions of the RenoDX build you use:
+   * **RenoDX beta** (issue #630): Windows HDR on, game HDR **off**, borderless window works. Borderless is also the safest mode for frame generation.
+   * **RenoDX main build**: exclusive fullscreen and game HDR on.
+   The beta turns the game's SDR output into HDR itself. That path has not been tested with this addon yet; if colours look washed out or the game crashes at start, send `ReShade.log`.
+5. Start the game. Open the ReShade menu (Home, or End if you moved it off the Rockstar overlay key as RenoDX recommends), go to **Add-ons** and expand **DLSS-G for RDR2**. The status block shows each stage.
 
 Toggle frame generation in game with **F9** (set by `ToggleKey`).
 
@@ -100,7 +103,7 @@ Look in `ReShade.log` (next to `RDR2.exe`) for lines starting with `[DLSSG]`, an
 | DLSS-G status "camera constants invalid" | Report the log; try `DepthInverted=0/1` and different `CameraFOV`. |
 | Generated frames show garbage or smearing | Try `InputMode=1` or `2`, then `InputLayout=1`. Make sure the in-game motion blur is off. |
 | HUD/subtitles shimmer in generated frames | Expected: RDR2 gives no HUD-free image, so DLSS-G interpolates the HUD too. |
-| Crash entering exclusive fullscreen | Try borderless first (note: RenoDX rdr2vk needs exclusive fullscreen for HDR). Report the log. |
+| Crash entering exclusive fullscreen | Use borderless (works with the RenoDX beta, which needs game HDR off). Report the log. |
 | Game does not start | Set `Enabled=0` to confirm it is this addon, then send `ReShade.log`. |
 
 ## Known limitations
