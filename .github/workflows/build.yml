@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (MSVC x64)
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/dlssg-rdr2.addon64 dist/
+          Copy-Item build/Release/dlssg-rdr2.pdb dist/ -ErrorAction SilentlyContinue
+          Copy-Item README.md, scripts/install.ps1 dist/
+          Compress-Archive -Path dist/* -DestinationPath dlssg-rdr2.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dlssg-rdr2
+          path: dist/
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dlssg-rdr2.zip
