@@ -1356,7 +1356,7 @@ namespace dlssg::sl_bridge
 				return;
 			}
 
-			const auto fill = [&copied](sl::Resource &r, const input_copier::image &img) {
+			const auto fill = [&copied](sl::Resource &r, const input_copier::copy_image &img) {
 				r.native = reinterpret_cast<void *>(img.image);
 				r.view = reinterpret_cast<void *>(img.view);
 				r.state = static_cast<uint32_t>(copied.layout);

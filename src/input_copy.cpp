@@ -176,7 +176,7 @@ namespace dlssg
 		return UINT32_MAX;
 	}
 
-	bool input_copier::create_image(image &img, VkFormat format, uint32_t width, uint32_t height, const char *debug_name)
+	bool input_copier::create_image(copy_image &img, VkFormat format, uint32_t width, uint32_t height, const char *debug_name)
 	{
 		VkImageCreateInfo image_info { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 		image_info.imageType = VK_IMAGE_TYPE_2D;
@@ -247,7 +247,7 @@ namespace dlssg
 		return true;
 	}
 
-	void input_copier::destroy_image(image &img)
+	void input_copier::destroy_image(copy_image &img)
 	{
 		if (img.view != VK_NULL_HANDLE)
 			_vk.DestroyImageView(_device, img.view, nullptr);
@@ -258,7 +258,7 @@ namespace dlssg
 		img = {};
 	}
 
-	void input_copier::retire(image &img)
+	void input_copier::retire(copy_image &img)
 	{
 		if (img.image == VK_NULL_HANDLE)
 			return;

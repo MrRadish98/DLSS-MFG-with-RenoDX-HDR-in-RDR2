@@ -25,7 +25,7 @@ namespace dlssg
 			uint32_t mvec_width = 0, mvec_height = 0;
 		};
 
-		struct image
+		struct copy_image
 		{
 			VkImage image = VK_NULL_HANDLE;
 			VkImageView view = VK_NULL_HANDLE;
@@ -37,8 +37,8 @@ namespace dlssg
 
 		struct output
 		{
-			image depth;
-			image mvec;
+			copy_image depth;
+			copy_image mvec;
 			VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 			VkImageUsageFlags usage = 0;
 		};
@@ -57,19 +57,19 @@ namespace dlssg
 	private:
 		struct slot
 		{
-			image depth;
-			image mvec;
+			copy_image depth;
+			copy_image mvec;
 		};
 		struct retired
 		{
-			image img;
+			copy_image img;
 			uint64_t free_after_frame = 0;
 		};
 
 		bool create_pipeline();
-		bool create_image(image &img, VkFormat format, uint32_t width, uint32_t height, const char *debug_name);
-		void destroy_image(image &img);
-		void retire(image &img);
+		bool create_image(copy_image &img, VkFormat format, uint32_t width, uint32_t height, const char *debug_name);
+		void destroy_image(copy_image &img);
+		void retire(copy_image &img);
 		uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags flags) const;
 
 		bool _ready = false;
