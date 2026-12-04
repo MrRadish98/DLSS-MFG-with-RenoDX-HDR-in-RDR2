@@ -32,10 +32,9 @@ jobs:
           $base = 0x180000000
           foreach ($rva in @(0x16ee9, 0x1c22a)) {
             $va = $base + $rva
-            $lo = "{0:X}" -f ($va - 0x60)
-            $hi = "{0:X}" -f ($va + 0x10)
-            Write-Host "===== RVA $('{0:X}' -f $rva) (VA $('{0:X}' -f $va)) ====="
-            dumpbin /disasm /range:0x$lo,0x$hi $bin
+            $range = "/RANGE:0x{0:X},0x{1:X}" -f ($va - 0x400), ($va + 0x30)
+            Write-Host "===== RVA $('{0:X}' -f $rva) (VA $('{0:X}' -f $va)) $range ====="
+            dumpbin /disasm:nobytes $range $bin
           }
           Write-Host "===== nearest functions ====="
           & "C:\Program Files\LLVM\bin\llvm-symbolizer.exe" --obj=$bin --relative-address 0x16ee9 0x1c22a 2>&1
